@@ -1,0 +1,12 @@
+{
+  "name": "neon-hydrogen-team",
+  "displayName": "Neon + Hydrogen Team",
+  "description": "Dynamic multi-coder swarm orchestration and automatic cross-session memory (v3.0.0): Gemini 4 Neon plans, decides, and reviews while 1-4 Hydrogen coders implement in parallel, Flash scouts and triages logs, and Stop/SessionStart hooks preserve RESUME HERE checkpoints, SHA-256 deduplicated history, and pinned/hit-ranked global + workspace playbooks.",
+  "version": "3.0.0",
+  "suggestedPrompts": [
+    "Scout this codebase with Flash, plan the architecture, and have Hydrogen coders implement the feature in parallel",
+    "Diagnose this bug and delegate the fix to Hydrogen with Flash verifying",
+    "Plan a multi-module refactor with shared contracts and have parallel Hydrogen coders execute it",
+    "Evolve the swarm: review recent runs and lessons to upgrade our workflow"
+  ]
+}

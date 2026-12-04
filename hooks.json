@@ -1,0 +1,34 @@
+{
+  "neon-no-code-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/guard-neon-edits.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "neon-auto-recall": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/session-recall.py",
+        "timeout": 5
+      }
+    ]
+  },
+  "neon-auto-checkpoint": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/stop-checkpoint.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
