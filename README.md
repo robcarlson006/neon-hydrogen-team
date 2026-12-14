@@ -1,4 +1,4 @@
-# Neon + Hydrogen Team (v3.0.0)
+# Neon + Hydrogen Team (v3.1.0)
 
 A global Antigravity plugin that makes a **Multi-Coder Swarm + Automatic Memory + Self-Learning Playbooks** workflow your default inside a single conversation.
 
@@ -26,32 +26,35 @@ git -C ~/.gemini/config/plugins/neon-hydrogen-team pull
 | **3.8 Flash** (or `hydrogen-low` / `carbon-low`) | Fast Specialist (`flash`) | Spawned on demand for high-token/fast work: codebase scouting before planning, running builds/tests & triaging verbose logs, docs/boilerplate, and optional `swarm_monitor` stall checks. |
 | **Adversarial Reviewer** | Reviewer (`reviewer`, read-only) | Fresh-eyes quality + security audit (`APPROVE` / `APPROVE WITH NITS` / `REQUEST CHANGES`, ranked `P0`/`P1`/`P2` findings, `(unverified)` tagging) before final sign-off. |
 
-## Key v3.0.0 Features
+## Key v3.1.0 Features
 
-- **Pre-Flight & Parallel Safety**: Git checks before `share`, `df -h /` + macOS `SF_DATALESS` awareness, live-data-first schema inspection, pre-wave contract commits, serial merge-and-check gates, and worker liveness/duplicate-name guards.
+- **Pre-Flight & Parallel Safety**: Git checks before `share`, `df -h /` + macOS `SF_DATALESS` awareness, live-data-first schema inspection, pre-wave contract commits, serial merge-and-check gates, worker liveness/duplicate-name guards, plus `fork` context inheritance and `tasks` sharded fan-out.
 - **Standardized `<=30-Line` Briefs & Anti-Rot**: Enforces `Done Means Verified` (exit 0), anti-cheating assertions, task-named test files, ~25-line board hygiene, and 2-strike rotation naming both failed hypotheses.
-- **Automatic 2-Layer Memory (v3.0.0)**:
+- **Automatic 2-Layer Memory (v3.1.0)**:
   - **Hot**: `<artifactDir>/state.md` (`## ▶ RESUME HERE` preserved up to 4000 chars) + native Swarm UI `<artifactDir>/.system_generated/swarm/plan.json`.
-  - **Cold**: `Stop` (`scripts/stop-checkpoint.py`) deduplicates `history.jsonl` via SHA-256 `.last-hash`, separates `api_retries` from real `tool_errors` + `swarm_kills`/`model_switches` in `runs.jsonl`, and tracks `hits`/`pinned`/`first_seen`/`last_seen` in `lessons.jsonl` (backward-compatible with v2).
-  - **Scoped Playbooks**: Generates ranked **Global Playbook** (`learning/playbook.md`, top 10) and **Workspace Playbook** (`checkpoints/<ws_key>/playbook.md`, top 8), and `SessionStart` (`scripts/session-recall.py`) injects both on Turn 1 without duplicate lessons.
+  - **Cold**: `Stop` (`scripts/stop-checkpoint.py`) filters system/tool noise from transcript fallback, deduplicates `history.jsonl` via SHA-256 `.last-hash`, parses exact `swarm` actions (`add`/`kill`/`model`) and upserts per-conversation `runs.jsonl` rows (`turns` counter), and tracks `hits`/`pinned`/`first_seen`/`last_seen` in `lessons.jsonl` (backward-compatible with v2).
+  - **Scoped & Balanced Playbooks**: Generates ranked **Global Playbook** (`learning/playbook.md`, top 10 with up to 4 `[FIX]` slots reserved) and **Workspace Playbook** (`checkpoints/<ws_key>/playbook.md`, top 8), and `SessionStart` (`scripts/session-recall.py`) injects both on Turn 1 without duplicate lessons.
+- **Telemetry CLI (`scripts/swarm-report.py`)**: Zero-dependency CLI (`--data-dir`, `--json`) summarizing deduplicated conversations, Stop turns, swarm/error rates, lesson `[WIN]`/`[FIX]` balance, and checkpoint noise health.
 
 ## Files
 
-- `plugin.json`: Plugin manifest (`3.0.0`).
+- `plugin.json`: Plugin manifest (`3.1.0`).
 - `rules/AGENTS.md`: Always-on Coordinator role lock, pre-flight, and anti-rot rules.
-- `skills/neon-hydrogen-delegate/SKILL.md`: Full v3.0.0 orchestration runbook.
+- `skills/neon-hydrogen-delegate/SKILL.md`: Full v3.1.0 orchestration runbook.
 - `hooks.json`: Registers `PreToolUse` (`guard-neon-edits.py`), `SessionStart` (`session-recall.py`), and `Stop` (`stop-checkpoint.py`).
 - `scripts/guard-neon-edits.py`: Physically prevents Neon from editing workspace code directly.
 - `scripts/session-recall.py`: Injects recovered workspace checkpoint + workspace playbook + deduplicated global playbook on Neon Turn 1.
-- `scripts/stop-checkpoint.py`: Atomically checkpoints `state.md` (preserving `## ▶ RESUME HERE`), deduplicates history via `.last-hash`, and updates `lessons.jsonl`, global + workspace `playbook.md`, and `runs.jsonl`.
-- `scripts/test-hooks.py`: Self-contained `unittest` suite for all hooks and manifests.
+- `scripts/stop-checkpoint.py`: Atomically checkpoints `state.md` (preserving `## ▶ RESUME HERE`), filters fallback noise, deduplicates history via `.last-hash`, and updates `lessons.jsonl`, balanced global + workspace `playbook.md`, and upserted `runs.jsonl`.
+- `scripts/swarm-report.py`: Zero-dependency telemetry and checkpoint health report CLI.
+- `scripts/test-hooks.py`: Self-contained `unittest` suite for all hooks, manifests, and CLI.
 
 ## Verification
 
-Run the automated hook and manifest test suite:
+Run the automated hook, manifest, and CLI test suite, plus live report:
 
 ```bash
 python3 ~/.gemini/config/plugins/neon-hydrogen-team/scripts/test-hooks.py -v
+python3 ~/.gemini/config/plugins/neon-hydrogen-team/scripts/swarm-report.py
 ```
 
 ## Escape Hatch & Toggle

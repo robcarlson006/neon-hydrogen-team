@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained unittest suite for neon-hydrogen-team v3.0.0."""
+"""Self-contained unittest suite for neon-hydrogen-team v3.1.0."""
 
 import hashlib
 import json
@@ -13,6 +13,7 @@ SCRIPTS_DIR = os.path.join(PLUGIN_DIR, "scripts")
 GUARD_SCRIPT = os.path.join(SCRIPTS_DIR, "guard-neon-edits.py")
 RECALL_SCRIPT = os.path.join(SCRIPTS_DIR, "session-recall.py")
 STOP_SCRIPT = os.path.join(SCRIPTS_DIR, "stop-checkpoint.py")
+REPORT_SCRIPT = os.path.join(SCRIPTS_DIR, "swarm-report.py")
 
 
 def run_hook(script_path: str, stdin_text: str, env_extra: dict | None = None) -> dict:
@@ -41,7 +42,7 @@ class TestManifests(unittest.TestCase):
         with open(os.path.join(PLUGIN_DIR, "plugin.json"), "r", encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(data["name"], "neon-hydrogen-team")
-        self.assertEqual(data["version"], "3.0.0")
+        self.assertEqual(data["version"], "3.1.0")
         self.assertTrue(data["description"])
         self.assertIsInstance(data["suggestedPrompts"], list)
         self.assertGreaterEqual(len(data["suggestedPrompts"]), 3)
@@ -548,6 +549,263 @@ class TestStopAndRecallHooks(unittest.TestCase):
             self.assertEqual(run["api_retries"], 2)
             self.assertEqual(run["tool_errors"], 2)
             self.assertEqual(run["transcript_lines"], 7)
+
+    def test_antigravity_transcript_schema_and_noise_filtering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = os.path.join(tmp, "plugin_data")
+            ws_dir = os.path.join(tmp, "workspace")
+            os.makedirs(ws_dir, exist_ok=True)
+            transcript_path = os.path.join(tmp, "transcript.jsonl")
+            entries = [
+                {
+                    "type": "SYSTEM_MESSAGE",
+                    "content": "<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>",
+                },
+                {
+                    "type": "USER_INPUT",
+                    "content": "User prompt text that should not be in assistant summary",
+                },
+                {
+                    "type": "GENERIC",
+                    "content": "Accounts connected for installed plugins: none",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "content": "[Auto-Recalled Memory — neon-hydrogen-team]\nOld stuff",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Created At: 2026-12-14T00:00:00Z",
+                },
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "response": "Clean assistant response from PLANNER_RESPONSE.",
+                    "tool_calls": [
+                        {
+                            "name": "swarm",
+                            "args": {"action": "add", "name": "coder", "model": "hydrogen"},
+                        },
+                        {"name": "swarm", "args": {"action": "models", "all": True}},
+                        {"name": "swarm", "args": {"action": "status"}},
+                        {"name": "swarm", "args": {"action": "title", "title": "t"}},
+                        {"name": "swarm", "args": {"action": "model", "name": "coder"}},
+                        {"name": "swarm", "args": {"action": "kill", "name": "coder"}},
+                    ],
+                },
+                {"role": "user", "text": "Legacy user line"},
+                {"text": "Legacy no-role line should be ignored"},
+            ]
+            with open(transcript_path, "w", encoding="utf-8") as f:
+                for e in entries:
+                    f.write(json.dumps(e) + "\n")
+
+            run_hook(
+                STOP_SCRIPT,
+                json.dumps(
+                    {
+                        "modelName": "gemini-4-neon",
+                        "workspacePaths": [ws_dir],
+                        "conversationId": "conv-ag-1",
+                        "lastUserInput": "Fix transcript noise",
+                        "transcriptPath": transcript_path,
+                        "fullyIdle": True,
+                    }
+                ),
+                {"PLUGIN_DATA": data_root},
+            )
+
+            latest_md = os.path.join(
+                data_root, "checkpoints", ws_hash(ws_dir), "latest.md"
+            )
+            with open(latest_md, "r", encoding="utf-8") as f:
+                latest = f.read()
+            self.assertIn("Clean assistant response from PLANNER_RESPONSE.", latest)
+            self.assertNotIn("<SYSTEM_MESSAGE>", latest)
+            self.assertNotIn("[Auto-Recalled Memory", latest)
+            self.assertNotIn("Accounts connected for installed plugins:", latest)
+            self.assertNotIn("Created At:", latest)
+            self.assertNotIn("User prompt text", latest)
+            self.assertNotIn("Legacy user line", latest)
+            self.assertNotIn("Legacy no-role line", latest)
+
+            runs_jsonl = os.path.join(data_root, "learning", "runs.jsonl")
+            with open(runs_jsonl, "r", encoding="utf-8") as f:
+                run = json.loads(f.readline())
+            self.assertEqual(run["swarm_adds"], 1)
+            self.assertEqual(run["swarm_kills"], 1)
+            self.assertEqual(run["model_switches"], 1)
+
+    def test_balanced_global_playbook_reserves_fix_slots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = os.path.join(tmp, "plugin_data")
+            art_dir = os.path.join(tmp, "artifacts")
+            ws_dir = os.path.join(tmp, "workspace")
+            os.makedirs(art_dir, exist_ok=True)
+            os.makedirs(ws_dir, exist_ok=True)
+
+            retro_lines = [f"- [WIN] [PIN] Pinned win rule {i}" for i in range(1, 13)]
+            retro_lines += [f"- [FIX] Unpinned fix rule {i}" for i in range(1, 5)]
+            state_md = os.path.join(art_dir, "state.md")
+            with open(state_md, "w", encoding="utf-8") as f:
+                f.write("# State\n\n## Swarm Retro\n" + "\n".join(retro_lines) + "\n")
+
+            run_hook(
+                STOP_SCRIPT,
+                json.dumps(
+                    {
+                        "modelName": "gemini-4-neon",
+                        "workspacePaths": [ws_dir],
+                        "conversationId": "conv-bal-1",
+                        "artifactDirectoryPath": art_dir,
+                        "fullyIdle": True,
+                    }
+                ),
+                {"PLUGIN_DATA": data_root},
+            )
+
+            gp_path = os.path.join(data_root, "learning", "playbook.md")
+            with open(gp_path, "r", encoding="utf-8") as f:
+                gp_text = f.read()
+            fix_lines = [l for l in gp_text.splitlines() if l.lstrip().startswith(tuple(f"{n}. [FIX]" for n in range(1, 11)))]
+            win_lines = [l for l in gp_text.splitlines() if l.lstrip().startswith(tuple(f"{n}. [WIN]" for n in range(1, 11)))]
+            self.assertEqual(len(fix_lines), 4)
+            self.assertEqual(len(win_lines), 6)
+            # Pinned items remain ordered ahead of unpinned items
+            self.assertLess(gp_text.index("[WIN]"), gp_text.index("[FIX]"))
+
+    def test_runs_jsonl_upsert_by_conversation_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root = os.path.join(tmp, "plugin_data")
+            ws_dir = os.path.join(tmp, "workspace")
+            os.makedirs(ws_dir, exist_ok=True)
+            t_path = os.path.join(tmp, "transcript.jsonl")
+            with open(t_path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"tool": "swarm", "action": "add"}) + "\n")
+
+            payload = {
+                "modelName": "gemini-4-neon",
+                "workspacePaths": [ws_dir],
+                "conversationId": "conv-upsert-1",
+                "transcriptPath": t_path,
+                "terminationReason": "turn",
+                "fullyIdle": True,
+            }
+            run_hook(STOP_SCRIPT, json.dumps(payload), {"PLUGIN_DATA": data_root})
+            with open(t_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"tool": "swarm", "action": "kill"}) + "\n")
+            payload["terminationReason"] = "completed"
+            run_hook(STOP_SCRIPT, json.dumps(payload), {"PLUGIN_DATA": data_root})
+
+            payload2 = {**payload, "conversationId": "conv-upsert-2"}
+            run_hook(STOP_SCRIPT, json.dumps(payload2), {"PLUGIN_DATA": data_root})
+
+            runs_jsonl = os.path.join(data_root, "learning", "runs.jsonl")
+            with open(runs_jsonl, "r", encoding="utf-8") as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["conversationId"], "conv-upsert-1")
+            self.assertEqual(rows[0]["turns"], 2)
+            self.assertEqual(rows[0]["swarm_kills"], 1)
+            self.assertEqual(rows[0]["terminationReason"], "completed")
+            self.assertEqual(rows[1]["conversationId"], "conv-upsert-2")
+            self.assertEqual(rows[1]["turns"], 1)
+
+    def test_swarm_report_cli_dedup_and_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            learning_dir = os.path.join(tmp, "learning")
+            ckpt_a = os.path.join(tmp, "checkpoints", "aaaa11112222")
+            ckpt_b = os.path.join(tmp, "checkpoints", "bbbb33334444")
+            os.makedirs(learning_dir, exist_ok=True)
+            os.makedirs(ckpt_a, exist_ok=True)
+            os.makedirs(ckpt_b, exist_ok=True)
+
+            # Legacy multi-row runs for conv-1 + upserted row for conv-2
+            with open(os.path.join(learning_dir, "runs.jsonl"), "w", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-01T00:00:00Z",
+                            "conversationId": "conv-1",
+                            "swarm_adds": 1,
+                            "swarm_kills": 0,
+                            "model_switches": 0,
+                            "tool_errors": 1,
+                            "api_retries": 0,
+                        }
+                    )
+                    + "\n"
+                )
+                f.write(
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-01T00:05:00Z",
+                            "conversationId": "conv-1",
+                            "swarm_adds": 2,
+                            "swarm_kills": 1,
+                            "model_switches": 1,
+                            "tool_errors": 1,
+                            "api_retries": 2,
+                        }
+                    )
+                    + "\n"
+                )
+                f.write(
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-02T00:00:00Z",
+                            "conversationId": "conv-2",
+                            "turns": 3,
+                            "swarm_adds": 1,
+                            "swarm_kills": 1,
+                            "model_switches": 0,
+                            "tool_errors": 0,
+                            "api_retries": 0,
+                        }
+                    )
+                    + "\n"
+                )
+
+            with open(os.path.join(learning_dir, "lessons.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"tag": "WIN", "text": "w1", "hits": 2, "pinned": True}) + "\n")
+                f.write(json.dumps({"tag": "FIX", "text": "f1", "hits": 1, "pinned": False}) + "\n")
+            with open(os.path.join(learning_dir, "playbook.md"), "w", encoding="utf-8") as f:
+                f.write("# Swarm Playbook\n\n1. [WIN] w1 (pinned, ×2)\n2. [FIX] f1\n")
+
+            with open(os.path.join(ckpt_a, "latest.md"), "w", encoding="utf-8") as f:
+                f.write("# State\nClean checkpoint\n")
+            with open(os.path.join(ckpt_a, "history.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"source": "state.md"}) + "\n")
+            with open(os.path.join(ckpt_b, "latest.md"), "w", encoding="utf-8") as f:
+                f.write("<SYSTEM_MESSAGE>noisy</SYSTEM_MESSAGE>\n")
+            with open(os.path.join(ckpt_b, "history.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"source": "transcript"}) + "\n")
+
+            proc_json = subprocess.run(
+                ["python3", REPORT_SCRIPT, "--data-dir", tmp, "--json"],
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+            data = json.loads(proc_json.stdout)
+            self.assertEqual(data["runs"]["unique_conversations"], 2)
+            self.assertEqual(data["runs"]["total_turns"], 5)
+            self.assertEqual(data["runs"]["totals"]["swarm_adds"], 3)
+            self.assertEqual(data["runs"]["totals"]["swarm_kills"], 2)
+            self.assertEqual(data["runs"]["totals"]["model_switches"], 1)
+            self.assertEqual(data["lessons"]["total"], 2)
+            self.assertEqual(data["lessons"]["global_playbook"]["fixes"], 1)
+            self.assertEqual(data["checkpoints"]["workspaces"], 2)
+            self.assertEqual(data["checkpoints"]["noisy_workspaces"], ["bbbb33334444"])
+
+            proc_txt = subprocess.run(
+                ["python3", REPORT_SCRIPT, "--data-dir", tmp],
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+            self.assertIn("2 unique conversations, 5 Stop turns", proc_txt.stdout)
 
 
 if __name__ == "__main__":

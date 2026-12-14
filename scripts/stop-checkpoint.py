@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stop hook for neon-hydrogen-team (v3.0.0).
+"""Stop hook for neon-hydrogen-team (v3.1.0).
 
 Out-of-band (zero LLM tokens) memory checkpointer and self-learning pipeline.
 Runs on Stop events, writes only when modelName contains "neon" and
@@ -17,6 +17,7 @@ import tempfile
 
 MAX_SUMMARY_CHARS = 4000
 MAX_GLOBAL_PLAYBOOK_LESSONS = 10
+MAX_GLOBAL_PLAYBOOK_MIN_FIX = 4
 MAX_WORKSPACE_PLAYBOOK_LESSONS = 8
 RETRO_HEADING_RE = re.compile(r"^##\s+swarm\s+retro\b", re.IGNORECASE)
 NEXT_HEADING_RE = re.compile(r"^##\s+")
@@ -99,6 +100,27 @@ def truncate_preserving_resume(text: str, max_chars: int = MAX_SUMMARY_CHARS) ->
     return resume_block
 
 
+def _is_noise_snippet(text: str) -> bool:
+    if not text:
+        return True
+    return (
+        "<SYSTEM_MESSAGE>" in text
+        or "[Auto-Recalled Memory" in text
+        or "Accounts connected for installed plugins:" in text
+        or text.startswith("Created At:")
+    )
+
+
+def _flatten_text_field(val: object) -> str:
+    if isinstance(val, list):
+        return " ".join(
+            str(item.get("text", ""))
+            for item in val
+            if isinstance(item, dict)
+        ).strip()
+    return str(val or "").strip()
+
+
 def extract_transcript_fallback(transcript_path: str, last_user_input: str) -> str:
     parts = []
     user_text = str(last_user_input or "").strip()
@@ -116,29 +138,40 @@ def extract_transcript_fallback(transcript_path: str, last_user_input: str) -> s
                     continue
                 try:
                     entry = json.loads(stripped)
-                    if isinstance(entry, dict):
-                        role = str(
-                            entry.get("role") or entry.get("author") or ""
-                        ).lower()
-                        text = (
-                            entry.get("text")
-                            or entry.get("content")
-                            or entry.get("message")
-                            or ""
-                        )
-                        if isinstance(text, list):
-                            text = " ".join(
-                                str(item.get("text", ""))
-                                for item in text
-                                if isinstance(item, dict)
-                            )
-                        text = str(text).strip()
-                        if text and (role in ("assistant", "model") or not role):
-                            assistant_snippets.append(text)
-                        continue
                 except Exception:
-                    pass
-                assistant_snippets.append(stripped)
+                    if not _is_noise_snippet(stripped):
+                        assistant_snippets.append(stripped)
+                    continue
+
+                if not isinstance(entry, dict):
+                    continue
+
+                entry_type = str(entry.get("type") or "").strip()
+                if entry_type:
+                    if entry_type != "PLANNER_RESPONSE":
+                        continue
+                    raw_text = (
+                        entry.get("content")
+                        or entry.get("response")
+                        or entry.get("text")
+                        or ""
+                    )
+                else:
+                    role = str(
+                        entry.get("role") or entry.get("author") or ""
+                    ).lower()
+                    if role not in ("assistant", "model"):
+                        continue
+                    raw_text = (
+                        entry.get("text")
+                        or entry.get("content")
+                        or entry.get("message")
+                        or ""
+                    )
+
+                text = _flatten_text_field(raw_text)
+                if not _is_noise_snippet(text):
+                    assistant_snippets.append(text)
         except Exception:
             pass
 
@@ -206,18 +239,41 @@ def normalize_lesson_record(rec: dict) -> dict | None:
     }
 
 
+def _lesson_sort_key(rec: dict) -> tuple[bool, int, str]:
+    return (
+        bool(rec.get("pinned", False)),
+        int(rec.get("hits") or 1),
+        str(rec.get("last_seen") or rec.get("timestamp") or ""),
+    )
+
+
 def format_playbook(
-    records: list[dict], title: str, limit: int, footer: str
+    records: list[dict],
+    title: str,
+    limit: int,
+    footer: str,
+    min_fix_slots: int = 0,
 ) -> str:
-    ranked = sorted(
-        records,
-        key=lambda r: (
-            bool(r.get("pinned", False)),
-            int(r.get("hits") or 1),
-            str(r.get("last_seen") or r.get("timestamp") or ""),
-        ),
-        reverse=True,
-    )[:limit]
+    sorted_all = sorted(records, key=_lesson_sort_key, reverse=True)
+    if min_fix_slots > 0 and limit > 0:
+        selected: list[dict] = []
+        selected_ids: set[int] = set()
+        for rec in sorted_all:
+            if len(selected) >= min(min_fix_slots, limit):
+                break
+            if str(rec.get("tag") or "").upper() == "FIX":
+                selected.append(rec)
+                selected_ids.add(id(rec))
+        for rec in sorted_all:
+            if len(selected) >= limit:
+                break
+            if id(rec) not in selected_ids:
+                selected.append(rec)
+                selected_ids.add(id(rec))
+        ranked = sorted(selected, key=_lesson_sort_key, reverse=True)
+    else:
+        ranked = sorted_all[:limit]
+
     lines = [title, ""]
     for idx, rec in enumerate(ranked, start=1):
         badges = []
@@ -347,7 +403,8 @@ def update_learning_lessons(
             records,
             "# Swarm Playbook",
             MAX_GLOBAL_PLAYBOOK_LESSONS,
-            "_Ranked by pinned → hits → recency (`learning/lessons.jsonl`)._",
+            "_Ranked by pinned → hits → recency (up to 4 [FIX] slots reserved; `learning/lessons.jsonl`)._",
+            min_fix_slots=MAX_GLOBAL_PLAYBOOK_MIN_FIX,
         ),
     )
 
@@ -362,6 +419,15 @@ def update_learning_lessons(
                 f"_Scoped to workspace `{ws_key}`; ranked by pinned → hits → recency._",
             ),
         )
+
+
+def _count_swarm_action(metrics: dict, action: str) -> None:
+    if action == "add":
+        metrics["swarm_adds"] += 1
+    elif action == "kill":
+        metrics["swarm_kills"] += 1
+    elif action == "model":
+        metrics["model_switches"] += 1
 
 
 def scan_transcript_metrics(transcript_path: str) -> dict:
@@ -380,14 +446,33 @@ def scan_transcript_metrics(transcript_path: str) -> dict:
         with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 metrics["transcript_lines"] += 1
-                low = line.lower()
-                if '"swarm"' in low and '"add"' in low:
-                    metrics["swarm_adds"] += 1
-                if '"swarm"' in low and '"kill"' in low:
-                    metrics["swarm_kills"] += 1
-                if '"swarm"' in low and '"model"' in low:
-                    metrics["model_switches"] += 1
+                stripped = line.strip()
+                if stripped:
+                    try:
+                        entry = json.loads(stripped)
+                    except Exception:
+                        entry = None
+                    if isinstance(entry, dict):
+                        entry_type = str(entry.get("type") or "").strip()
+                        if entry_type == "PLANNER_RESPONSE":
+                            tool_calls = entry.get("tool_calls")
+                            if isinstance(tool_calls, list):
+                                for tc in tool_calls:
+                                    if isinstance(tc, dict) and tc.get("name") == "swarm":
+                                        args = tc.get("args")
+                                        if isinstance(args, dict):
+                                            action = (
+                                                str(args.get("action") or "")
+                                                .strip()
+                                                .strip('"')
+                                                .lower()
+                                            )
+                                            _count_swarm_action(metrics, action)
+                        elif not entry_type and entry.get("tool") == "swarm":
+                            action = str(entry.get("action") or "").strip().lower()
+                            _count_swarm_action(metrics, action)
 
+                low = line.lower()
                 if (
                     "api error (attempt" in low
                     or "http 503" in low
@@ -404,6 +489,38 @@ def scan_transcript_metrics(transcript_path: str) -> dict:
     except Exception:
         pass
     return metrics
+
+
+def upsert_run_record(runs_path: str, record: dict) -> None:
+    conversation_id = str(record.get("conversationId") or "").strip()
+    if not conversation_id or not os.path.isfile(runs_path):
+        append_jsonl(runs_path, {**record, "turns": 1})
+        return
+
+    rows: list[dict] = []
+    match_idx = -1
+    with open(runs_path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                if str(obj.get("conversationId") or "").strip() == conversation_id:
+                    match_idx = len(rows)
+                rows.append(obj)
+
+    if match_idx >= 0:
+        prev_turns = int(rows[match_idx].get("turns") or 1)
+        rows[match_idx] = {**record, "turns": prev_turns + 1}
+    else:
+        rows.append({**record, "turns": 1})
+
+    serialized = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    atomic_write_text(runs_path, serialized)
 
 
 def main() -> None:
@@ -473,7 +590,7 @@ def main() -> None:
         )
 
         metrics = scan_transcript_metrics(transcript_path)
-        append_jsonl(
+        upsert_run_record(
             os.path.join(learning_dir, "runs.jsonl"),
             {
                 "timestamp": timestamp,

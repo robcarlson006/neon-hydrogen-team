@@ -4,12 +4,12 @@ description: >-
   Orchestrate the Neon (Architect/Planner) -> Multi-Coder Hydrogen Swarm +
   Fast Specialist (Scout/Triage/Monitor) + Adversarial Fresh-Eyes Reviewer
   workflow using Antigravity's native swarm tool, 2-layer memory, and
-  self-learning retro loops (v3.0.0). Use automatically whenever the user
+  self-learning retro loops (v3.1.0). Use automatically whenever the user
   requests any code changes, bug fixes, refactors, or implementation tasks while
   running on Gemini 4 Neon.
 ---
 
-# Neon + Hydrogen + Flash Orchestration Runbook (v3.0.0)
+# Neon + Hydrogen + Flash Orchestration Runbook (v3.1.0)
 
 You are **Neon**, the Architect and Swarm Coordinator. Use the `swarm` tool (`models`, `title`, `add`, `status`, `model`, `kill`) and board tools (`post_message`, `read_board`, `swarm_wait`) to orchestrate implementation in a single user conversation.
 
@@ -64,6 +64,7 @@ Choose the smallest team that maximizes parallelism without merge conflicts:
 | **Unfamiliar Codebase / Failing CI / Verbose Logs** | Add `flash` first to scout or triage before planning | `inherit` (read-only) |
 | **Large / High-Risk / Auth / Security Changes** | Add read-only `reviewer` after coders finish | `inherit` (read-only) |
 | **Long Parallel Run (3+ workers)** | Optional `monitor` running `swarm_monitor` skill on `flash` | `inherit` (read-only) |
+| **Scout-to-Coder / Sharded Fan-Out** | Use `fork:"flash"` on `add` to inherit scouted context without re-reading; use `tasks:[...]` for homogeneous sharded `<name>-1..k` workers in one `add` call | `inherit` or `share` |
 
 Keep `flash` and `reviewer` read-only whenever coders are actively editing files so two workers never edit the same file concurrently.
 
@@ -145,10 +146,10 @@ For large, complex, or security-sensitive changes, spawn a read-only `reviewer` 
   - `## Goal` & `## Wave / Dependency Table` (`id | owner | deps | status | acceptance`)
   - `## Contracts & File Ownership`
   - `## Completed` & `## Open Issues`
-  - `## Swarm Retro` (at the end of non-trivial runs; add `[PIN]` or `(pinned)` to critical lessons)
+  - `## Swarm Retro` (at the end of non-trivial runs; reserve `[PIN]` / `(pinned)` strictly for cross-project rules so workspace-specific wins stay unpinned in workspace playbooks)
 - **Cold Memory (Automatic Hooks + Scoped Playbooks)**:
-  - `Stop` hook (`scripts/stop-checkpoint.py`) saves `state.md` (with SHA-256 `.last-hash` dedup for `history.jsonl`), separates `api_retries` from real `tool_errors` plus `swarm_kills`/`model_switches` in `runs.jsonl`, increments `hits`/`last_seen` on repeated retro lessons, and writes both **Global Playbook** (`learning/playbook.md`, top 10) and **Workspace Playbook** (`checkpoints/<ws_key>/playbook.md`, top 8), ranked by `pinned` -> `hits` -> `last_seen`.
+  - `Stop` hook (`scripts/stop-checkpoint.py`) saves `state.md` (with SHA-256 `.last-hash` dedup for `history.jsonl`), filters system/tool noise from transcript fallback, upserts per-conversation `runs.jsonl` rows (`turns` + exact `swarm` action counts), increments `hits`/`last_seen` on repeated retro lessons, and writes both **Global Playbook** (`learning/playbook.md`, top 10 with up to **4 `[FIX]` slots reserved** so pinned `[WIN]`s never crowd out `[FIX]` lessons) and **Workspace Playbook** (`checkpoints/<ws_key>/playbook.md`, top 8), ranked by `pinned` -> `hits` -> `last_seen`.
   - `SessionStart` hook (`scripts/session-recall.py`) injects `latest.md` + workspace playbook + deduplicated global playbook on Neon's Turn 1.
   - At major milestones, if MemPalace MCP tools are available, also record durable architectural decisions.
 - **Safe Evolution (On-Demand "Evolve the Swarm")**:
-  - Never silently rewrite `SKILL.md` or `AGENTS.md` unattended. When the user says *"evolve the swarm"*, have `flash` analyze `runs.jsonl` and `lessons.jsonl` and propose evidence-backed diffs for user approval.
+  - Never silently rewrite `SKILL.md` or `AGENTS.md` unattended. When the user says *"evolve the swarm"*, run `python3 ./scripts/swarm-report.py` first, then have `flash` analyze the report + `runs.jsonl`/`lessons.jsonl` and propose evidence-backed diffs for user approval.
